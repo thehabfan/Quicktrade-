@@ -1,0 +1,2 @@
+# QuickTrade V1
+Synthetic paper-trading demo only. No brokerage integration. Upload app.py, requirements.txt and this README to GitHub root. Render: Python 3, main branch, blank root directory, build `pip install -r requirements.txt`, start `gunicorn app:app`. Set SECRET_KEY to a strong random secret in Render if desired for session continuity. Free hosting may sleep. Simulation runs only while browser is open; no durable database. Fixed illustrative FX and costs. Random prices cannot validate a trading strategy. No real orders.
