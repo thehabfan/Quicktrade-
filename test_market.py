@@ -72,6 +72,30 @@ class MarketTests(unittest.TestCase):
                 req=http.call_args.args[0];self.assertTrue(req.full_url.startswith('https://data.alpaca.markets/v2/stocks/quotes/latest?'));self.assertIn('feed=iex',req.full_url)
                 http.side_effect=TimeoutError()
                 result,status=app.fetch_quotes(NOW+20);self.assertEqual(result,{})
+    def test_sanitized_diagnostic(self):
+        from urllib.error import HTTPError, URLError
+        from contextlib import redirect_stdout
+        import socket
+        credentials={'APCA_API_KEY_ID':'private-demo-id','APCA_API_SECRET_KEY':'private-demo-secret','QUICKTRADE_ACCESS_CODE':'strong-password-demo'}
+        with patch.dict(os.environ,credentials,clear=True):
+            with patch.object(app,'_cache',{'at':0,'quotes':{},'status':''}),patch.object(app,'urlopen') as http:
+                http.side_effect=HTTPError('https://data.alpaca.markets/v2/stocks/quotes/latest',401,'private-demo-secret',{},None)
+                stream=io.StringIO()
+                with redirect_stdout(stream):
+                    q,status=app.fetch_quotes(NOW)
+                self.assertEqual(q,{})
+                self.assertIn('HTTP 401',status)
+                self.assertNotIn('private-demo-secret',status+stream.getvalue())
+                self.assertNotIn('private-demo-id',status+stream.getvalue())
+                http.side_effect=HTTPError('https://data.alpaca.markets/v2/stocks/quotes/latest',403,'private-demo-id',{},None)
+                q,status=app.fetch_quotes(NOW+20);self.assertIn('HTTP 403',status);self.assertEqual(q,{})
+                http.side_effect=URLError(socket.gaierror('private-demo-secret'))
+                q,status=app.fetch_quotes(NOW+40);self.assertIn('hostname resolution failed',status);self.assertNotIn('private-demo-secret',status)
+    def test_placeholder_credentials(self):
+        with patch.dict(os.environ,{'APCA_API_KEY_ID':'APCA_API_KEY_ID','APCA_API_SECRET_KEY':'APCA_API_SECRET_KEY','QUICKTRADE_ACCESS_CODE':'strong-password-demo'},clear=True):
+            with patch.object(app,'_cache',{'at':0,'quotes':{},'status':''}),patch.object(app,'urlopen') as http:
+                q,status=app.fetch_quotes(NOW)
+                self.assertEqual(q,{});self.assertIn('copied variable names',status);http.assert_not_called()
     def test_state_cookie_separation(self):
         with patch.dict(os.environ,{},clear=True):
             r=self.call(path='/synthetic');self.assertIn('quicktrade_v2=',r['headers']['Set-Cookie'])

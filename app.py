@@ -13,6 +13,9 @@ import zlib
 import threading
 from datetime import timezone
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import socket
+import ssl
 from urllib.parse import urlencode
 from datetime import datetime
 from http.cookies import SimpleCookie
@@ -61,25 +64,62 @@ def parse_quote(q):
     except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
+def quote_http_diagnostic(code):
+    # Fixed, sanitized categories; never quote an upstream HTTP body or exception.
+    return {
+        400: 'Alpaca rejected the quote request (HTTP 400). Trading blocked.',
+        401: 'Alpaca rejected the API credentials (HTTP 401). Check the paper API key and secret. Trading blocked.',
+        403: 'Alpaca denied IEX quote access (HTTP 403). Check paper credentials and market-data entitlement. Trading blocked.',
+        404: 'Alpaca quote endpoint not found (HTTP 404). Trading blocked.',
+        429: 'Alpaca data rate limit reached (HTTP 429). Retry later. Trading blocked.',
+    }.get(code, f'Alpaca service error (HTTP {code}). Trading blocked.' if 500<=code<600 else f'Alpaca request failed (HTTP {code}). Trading blocked.')
+
 def fetch_quotes(now=None):
-    # The sole external endpoint is a market-data GET, never a trading API.
+    # Market-data GET only; no brokerage connection or order API.
     now=time.time() if now is None else now
     if not data_configured(): return {}, 'Alpaca keys and private access code required'
     with _lock:
         if now-_cache['at']<QUOTE_CACHE_SEC: return _cache['quotes'].copy(),_cache['status']
         quotes={};status='Feed unavailable; trading blocked'
-        try:
-            url='https://data.alpaca.markets/v2/stocks/quotes/latest?'+urlencode({'symbols':','.join(US),'feed':'iex','currency':'USD'})
-            req=Request(url,headers={'APCA-API-KEY-ID':os.environ['APCA_API_KEY_ID'],'APCA-API-SECRET-KEY':os.environ['APCA_API_SECRET_KEY'],'Accept':'application/json','User-Agent':'QuickTrade-Paper/3'})
-            with urlopen(req,timeout=5) as res:
-                raw=json.loads(res.read(200000))
-            for ticker in US:
-                q=parse_quote(raw.get('quotes',{}).get(ticker,{}))
-                if q: quotes[ticker]=q
-            status='Alpaca IEX • US only' if quotes else 'No valid quotes returned; trading blocked'
-        except Exception:
-            # Do not echo requests, responses or credentials.
-            pass
+        key=os.environ['APCA_API_KEY_ID'].strip()
+        secret=os.environ['APCA_API_SECRET_KEY'].strip()
+        # Detect copied environment-variable labels without showing any values.
+        placeholders={'APCA_API_KEY_ID','APCA_API_SECRET_KEY','YOUR_API_KEY_ID','YOUR_API_SECRET_KEY','YOUR_ALPACA_KEY_ID','YOUR_ALPACA_SECRET_KEY'}
+        if not key or not secret or key.upper() in placeholders or secret.upper() in placeholders:
+            status='Alpaca credentials are blank or look like copied variable names. Enter the actual paper API key and secret. Trading blocked.'
+        else:
+            try:
+                url='https://data.alpaca.markets/v2/stocks/quotes/latest?'+urlencode({'symbols':','.join(US),'feed':'iex','currency':'USD'})
+                req=Request(url,headers={'APCA-API-KEY-ID':key,'APCA-API-SECRET-KEY':secret,'Accept':'application/json','User-Agent':'QuickTrade-Paper/3'})
+                with urlopen(req,timeout=5) as res:
+                    raw=json.loads(res.read(200000))
+                if not isinstance(raw,dict) or not isinstance(raw.get('quotes'),dict):
+                    status='Alpaca returned an unexpected quote response. Trading blocked.'
+                else:
+                    for ticker in US:
+                        q=parse_quote(raw['quotes'].get(ticker,{}))
+                        if q: quotes[ticker]=q
+                    status='Alpaca IEX • US only' if quotes else 'Alpaca responded, but no valid bid/ask quotes were returned. Trading blocked.'
+            except HTTPError as err:
+                status=quote_http_diagnostic(err.code)
+            except (TimeoutError,socket.timeout):
+                status='Alpaca quote request timed out. Trading blocked.'
+            except URLError as err:
+                reason=err.reason
+                if isinstance(reason,ssl.SSLError):
+                    status='Secure connection to Alpaca failed. Trading blocked.'
+                elif isinstance(reason,socket.gaierror):
+                    status='Alpaca hostname resolution failed. Trading blocked.'
+                elif isinstance(reason,(TimeoutError,socket.timeout)):
+                    status='Alpaca quote request timed out. Trading blocked.'
+                else:
+                    status='Network connection to Alpaca failed. Trading blocked.'
+            except (json.JSONDecodeError,UnicodeError):
+                status='Alpaca returned an unreadable data response. Trading blocked.'
+            except Exception:
+                status='Unexpected market-data error. Trading blocked.'
+        if status!=_cache['status']:
+            print('QuickTrade market data: '+status,flush=True)
         _cache.update(at=now,quotes=quotes,status=status)
         return quotes.copy(),status
 
@@ -114,7 +154,7 @@ def initial(day=None, market=False):
                 realized=0., closed=0, last_scale_closed=0, milestone=START,
                 next_milestone=START * 1.10, scales=0, peak=START, lifetime_peak=START,
                 reduced=False, drawdown_pause=False, day=day or today(), day_start=START,
-                daily_pause=False, message='Ready for synthetic paper trading.',
+                daily_pause=False, message='Ready for market-data paper trading.' if market else 'Ready for synthetic paper trading.',
                 csrf=secrets.token_urlsafe(18))
 
 
