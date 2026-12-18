@@ -32,7 +32,7 @@ class RiskTests(unittest.TestCase):
         for i in range(15): s['trades'].append(['SHOP.TO','SELL',1,999999.1234,999999.1234]);self.assertLess(len(app.encode(s)),3800)
 
 class WSGITests(unittest.TestCase):
-    def call(self,method='GET',cookie='',data=None,path='/'):
+    def call(self,method='GET',cookie='',data=None,path='/synthetic'):
         payload=urlencode(data or {}).encode();result={}
         def start(status,headers): result.update(status=status,headers=dict(headers))
         result['body']=b''.join(app.app({'REQUEST_METHOD':method,'PATH_INFO':path,'HTTP_COOKIE':cookie,'CONTENT_LENGTH':str(len(payload)),'wsgi.input':io.BytesIO(payload),'wsgi.url_scheme':'https'},start)).decode()
@@ -40,7 +40,7 @@ class WSGITests(unittest.TestCase):
     def state(self,r):
         cookie=r['headers']['Set-Cookie'].split(';')[0];return cookie,app.decode(cookie.split('=',1)[1])
     def test_full_flow(self):
-        r=self.call();self.assertEqual(r['status'],'200 OK');self.assertIn('QuickTrade V2',r['body']);self.assertIn('10% / 5%',r['body']);cookie,s=self.state(r)
+        r=self.call();self.assertEqual(r['status'],'200 OK');self.assertIn('QuickTrade V3',r['body']);self.assertIn('10% / 5%',r['body']);cookie,s=self.state(r)
         self.assertIn('Secure',r['headers']['Set-Cookie']);self.assertEqual(self.call('POST',cookie,{'action':'buy','ticker':'TD.TO'})['status'],'403 Forbidden')
         r=self.call('POST',cookie,{'action':'buy','ticker':'TD.TO','csrf':s['csrf']});self.assertEqual(r['status'],'303 See Other');cookie,s=self.state(r);self.assertIn('TD.TO',s['positions']);self.assertLess(s['cash'],1000)
         r=self.call('POST',cookie,{'action':'sell','ticker':'TD.TO','csrf':s['csrf']});cookie,s=self.state(r);self.assertEqual(s['closed'],1);self.assertLess(s['realized'],0)
